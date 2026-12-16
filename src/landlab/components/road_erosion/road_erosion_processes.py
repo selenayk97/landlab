@@ -276,6 +276,16 @@ class TruckPassErosion(Component):
             per truck pass [kg/truck]
         compression : float
             Amount by which the soil porosity decreases [-/truck]
+        phi_limit : float
+            Minimum allowable porosity [-]
+        long_var : str or None
+            Variable to vary over time ("phi_limit", "F_af0", "F_sf0", "F_bc0", "scat_loss", "all", or None)
+        long_var_amp : float
+            Fractional amplitude of the oscillation
+        long_var_harmonics : tuple of int
+            Harmonics for the oscillation
+        long_var_phases : tuple of float
+            Phases for the oscillation
         """
 
         super().__init__(grid)
@@ -291,17 +301,19 @@ class TruckPassErosion(Component):
         self._F_sf0 = F_sf0
         self._F_bc0 = F_bc0
         self._phi_limit = phi_limit
-        if long_var not in (None, "phi_limit", "F_af0", "both"):
-            raise ValueError("long_var must be None, 'phi_limit', 'F_af0' or 'both'")
+        if long_var not in (None, "phi_limit", "F_af0", "F_sf0", "F_bc0", "scat_loss", "all"):
+            raise ValueError("long_var must be None, 'phi_limit', 'F_af0', 'F_sf0', 'F_bc0', 'scat_loss' or 'all'")
         self._long_var = long_var
         self._long_amp = long_var_amp
         self._long_harm = long_var_harmonics
         self._long_phase = long_var_phases
 
+        self._road_flag = grid.at_node["flag"]
+        road = np.where(self._road_flag==1)[0]
+
         #Get porosity as fields for each layer
         if "phi_c_a" in grid.at_node:
             self._phi_c_a = grid.at_node["phi_c_a"]
-        else:
             self._phi_c_a = grid.add_ones("phi_c_a", at="node", dtype=float)
             self._phi_c_a *= porosity_c
         
@@ -378,6 +390,12 @@ class TruckPassErosion(Component):
         self._truck_num_avg = truck_num
         # self._mass_cons = 0
 
+        if "Faf0" in grid.at_node:
+            self._F_af0 = grid.at_node["Faf0"]
+        else:
+            self._F_af0 = grid.add_ones("Faf0", at="node", dtype=float)
+            self._F_af0 *= F_af0
+
         # Get depth and mass fields (if available)
         if "active__depth_coarse" in grid.at_node:
             self._Sac = grid.at_node["active__depth_coarse"]
@@ -385,7 +403,8 @@ class TruckPassErosion(Component):
             self._Sac = grid.add_zeros(
                 "active__depth_coarse", at="node", dtype=float
             )
-            self._Sac[:] = self._d95
+            self._Sac[road] = self._d95
+            self._Sac[ditch] = 0
 
         if "active__depth_fines" in grid.at_node:
             self._Saf = grid.at_node["active__depth_fines"]
@@ -404,10 +423,10 @@ class TruckPassErosion(Component):
 
         if "active__mass_fines" in grid.at_node:
             self._Maf = grid.at_node["active__mass_fines"]
-            Maf_crit = self._phi_c_a*self._d95*(1-self._phi_f_a)*self._rho_s*self._area
+            Maf_crit = self._phi_c_a[road]*self._d95*(1-self._phi_f_a[road])*self._rho_s*self._area
 
-            (greater_than_Maf_crit,) = np.where(self._Maf > Maf_crit)
-            (less_than_Maf_crit,) = np.where(self._Maf <= Maf_crit)
+            (greater_than_Maf_crit,) = np.where(self._Maf[road] > Maf_crit)
+            (less_than_Maf_crit,) = np.where(self._Maf[road] <= Maf_crit)
 
             self._Saf[less_than_Maf_crit] = self._Maf[less_than_Maf_crit]/\
                 (self._phi_c_a[less_than_Maf_crit]*(1-self._phi_f_a[less_than_Maf_crit])*self._rho_s*self._area)
@@ -421,11 +440,13 @@ class TruckPassErosion(Component):
             self._Maf = grid.add_zeros(
                 "active__mass_fines", at="node", dtype=float
             )
-            self._Saf[:] = self._F_af0*self._Sac
-            if self._long_var in ("F_af0", "both"):
-                self._Saf[:] *= self._faf0_longitudinal_factor()
+            self._Saf[road] = self._F_af0[road]*self._Sac[road]
+            if self._long_var in ("F_af0", "all"):
+                self._Saf[road] *= self._faf0_longitudinal_factor()
+            self._Saf[ditch] = self._F_af0[ditch]*self._d95
             self._Sa[:] = np.maximum(self._Sac, self._Saf)
-            self._Maf[:] = self._Saf[:]*(1-self._phi_f_a[:])*self._rho_s*self._area*self._phi_c_a[:]
+            self._Maf[road] = self._Saf[road]*(1-self._phi_f_a[road])*self._rho_s*self._area*self._phi_c_a[road]
+            self._Maf[ditch] = self._Saf[ditch]*(1-self._phi_f_a[ditch])*self._rho_s*self._area
 
         # Initialize output fields
         self.initialize_output_fields()
@@ -598,23 +619,29 @@ class TruckPassErosion(Component):
                         (less_than_Sac,) = np.where(self._Saf[self.tire_tracks[0:2][i]]<\
                             self._Sac[self.tire_tracks[0:2][i]])
 
+                        if self._long_var in ("scat_loss", "all"):
+                            scat_loss = self._scat_loss*self._row_factor(
+                                self.tire_tracks[0:2][i], i)[less_than_Sac]
+                        else:
+                            scat_loss = self._scat_loss
+
                         q_scat_c = np.zeros(len(self._Saf[self.tire_tracks[0:2][i]]))
                         q_scat_f = np.zeros(len(self._Saf[self.tire_tracks[0:2][i]]))
 
-                        q_scat_c[less_than_Sac] = self._scat_loss*\
+                        q_scat_c[less_than_Sac] = scat_loss*\
                                         (1 - self._Saf[self.tire_tracks[0:2][i][less_than_Sac]]/\
                                         self._Sac[self.tire_tracks[0:2][i][less_than_Sac]])*\
                                         (1-self._phi_c_a[self.tire_tracks[0:2][i][less_than_Sac]])*\
                                         self._rho_s*self._area
 
-                        q_scat_f[less_than_Sac] = self._scat_loss*\
+                        q_scat_f[less_than_Sac] = scat_loss*\
                                         (1 - self._Saf[self.tire_tracks[0:2][i][less_than_Sac]]/\
                                         self._Sac[self.tire_tracks[0:2][i][less_than_Sac]])*\
                                         (1-self._phi_f_a[self.tire_tracks[0:2][i][less_than_Sac]])*\
                                         self._phi_c_a[self.tire_tracks[0:2][i][less_than_Sac]]*\
                                         self._rho_s*self._area
 
-                        if self._long_var in ("phi_limit", "both"):
+                        if self._long_var in ("phi_limit", "all"):
                             phi_limit = self._phi_limit*self._row_factor(
                                 self.tire_tracks[0:2][i], i)
                         else:
@@ -653,28 +680,32 @@ class TruckPassErosion(Component):
                 elif self._full_tire == True:
                     for i in range(len(self.tire_tracks[0:2])):
                         #Scattering flux
-                        (greater_than_Sac,) = np.where(self._Saf[self.tire_tracks[0:2][i]] >=\
-                             self._Sac[self.tire_tracks[0:2][i]])
                         (less_than_Sac,) = np.where(self._Saf[self.tire_tracks[0:2][i]]<\
                             self._Sac[self.tire_tracks[0:2][i]])
+
+                        if self._long_var in ("scat_loss", "all"):
+                            scat_loss = self._scat_loss*self._row_factor(
+                                self.tire_tracks[0:2][i], i)[less_than_Sac]
+                        else:
+                            scat_loss = self._scat_loss
 
                         q_scat_c = np.zeros(len(self._Saf[self.tire_tracks[0:2][i]]))
                         q_scat_f = np.zeros(len(self._Saf[self.tire_tracks[0:2][i]]))
                         
-                        q_scat_c[less_than_Sac] = self._scat_loss*\
+                        q_scat_c[less_than_Sac] = scat_loss*\
                                         (1 - self._Saf[self.tire_tracks[0:2][i][less_than_Sac]]/\
                                          self._Sac[self.tire_tracks[0:2][i][less_than_Sac]])*\
                                         (1-self._phi_c_a[self.tire_tracks[0:2][i][less_than_Sac]])*\
                                         self._rho_s*self._area
 
-                        q_scat_f[less_than_Sac] = self._scat_loss*\
+                        q_scat_f[less_than_Sac] = scat_loss*\
                                         (1 - self._Saf[self.tire_tracks[0:2][i][less_than_Sac]]/\
                                          self._Sac[self.tire_tracks[0:2][i][less_than_Sac]])*\
                                         (1-self._phi_f_a[self.tire_tracks[0:2][i][less_than_Sac]])*\
                                         self._phi_c_a[self.tire_tracks[0:2][i][less_than_Sac]]*\
                                         self._rho_s*self._area
 
-                        if self._long_var in ("phi_limit", "both"):
+                        if self._long_var in ("phi_limit", "all"):
                             phi_limit = self._phi_limit*self._row_factor(
                                 self.tire_tracks[0:2][i], i)
                         else:
