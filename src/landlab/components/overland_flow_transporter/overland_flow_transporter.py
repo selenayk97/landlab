@@ -265,7 +265,9 @@ class OverlandFlowTransporter(Component):
         self.sediment_influx = grid.at_node["sediment__mass_influx"]
         self.sediment_outflux = grid.at_node["sediment__mass_outflux"]
 
-        self.Maf_plot = [self._Maf[self.grid.nodes[self._row, 9:]]/self._Mac[self.grid.nodes[self._row, 9:]]]
+        #for ditch grid
+        #self.Maf_plot = [self._Maf[self.grid.nodes[self._row, 9:]]/self._Mac[self.grid.nodes[self._row, 9:]]]
+        self.Maf_plot = [self._Maf[self.grid.nodes[self._row, :]]/self._Mac[self.grid.nodes[self._row, :]]]
         self.t_plot = [0]
 
     @property
@@ -381,7 +383,7 @@ class OverlandFlowTransporter(Component):
             rec = self._receiver_node[node_id]
             if (q_flood[node_id] > 0) and (rec != node_id):
                 avail = max(Maf[node_id] / dt + sediment_influx[node_id], 0.0)
-                if is_side:
+                if is_side is not None and is_side[node_id]:
                     # if is_side[node_id] > 0:
                         # pass through everything that arrives, plus own stock up to E
                     out = sediment_influx[node_id] + min(E[node_id], max(Maf[node_id] / dt, 0.0))
@@ -458,8 +460,10 @@ class OverlandFlowTransporter(Component):
         self._Saf[ditch] = self._Maf[ditch]/((1-self._phi_f_a[ditch])*self._rho_s*self._area)
 
         self._Sa[:] = np.maximum(self._Sac, self._Saf)
-        
-        self.Maf_plot.append(self._Maf[self.grid.nodes[self._row, 9:]]/self._Mac[self.grid.nodes[self._row, 9:]])
+
+        #for ditch grid
+        #self.Maf_plot.append(self._Maf[self.grid.nodes[self._row, 9:]]/self._Mac[self.grid.nodes[self._row, 9:]])
+        self.Maf_plot.append(self._Maf[self.grid.nodes[self._row, :]]/self._Mac[self.grid.nodes[self._row, :]])
         self.t_plot.append(t)
 
         self._topographic_elev += (

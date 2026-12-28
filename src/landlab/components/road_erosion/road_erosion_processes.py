@@ -310,10 +310,12 @@ class TruckPassErosion(Component):
 
         self._road_flag = grid.at_node["flag"]
         road = np.where(self._road_flag==1)[0]
+        ditch = np.where(self._road_flag==0)[0]
 
         #Get porosity as fields for each layer
         if "phi_c_a" in grid.at_node:
             self._phi_c_a = grid.at_node["phi_c_a"]
+        else:
             self._phi_c_a = grid.add_ones("phi_c_a", at="node", dtype=float)
             self._phi_c_a *= porosity_c
         
